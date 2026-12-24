@@ -1,122 +1,161 @@
-
-name: Build VoiceControl APK
+name: Android Build
 
 on:
   workflow_dispatch:
   push:
-    paths:
-      - 'VoiceControl-Rebuilt.zip'
-      - '.github/workflows/android.yml'
+    branches:
+      - main
 
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Java
+      - name: Set up Java
         uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Android SDK
+      - name: Set up Android SDK
         uses: android-actions/setup-android@v4
+
+      - name: Install Android packages
+        run: |
+          sdkmanager 'platform-tools platforms;android-35 build-tools;35.0.0'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
-          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
-          accept-android-sdk-licenses: true
+          gradle-version: '8.9'
 
-      - name: Install Gradle
+      - name: Extract Android project
         run: |
-          curl -L https://services.gradle.org/distributions/gradle-8.9-bin.zip -o gradle.zip
-          unzip -q gradle.zip
-          echo "$PWD/gradle-8.9/bin" >> "$GITHUB_PATH"
+          unzip -q VoiceControl-Rebuilt.zip -d extracted
 
-      - name: Extract project
-        run: |
-          mkdir -p extracted
-          unzip -o VoiceControl-Rebuilt.zip -d extracted
+          PROJECT_FILE=$(find extracted -name settings.gradle.kts -o -name settings.gradle | head -n 1)
 
-          if [ -f extracted/VoiceControl/build.gradle.kts ]; then
-            echo "PROJECT_DIR=extracted/VoiceControl" >> "$GITHUB_ENV"
-          elif [ -f extracted/build.gradle.kts ]; then
-            echo "PROJECT_DIR=extracted" >> "$GITHUB_ENV"
-          else
-            PROJECT_FILE="$(find extracted -name build.gradle.kts -print -quit)"
-            test -n "$PROJECT_FILE"
-            echo "PROJECT_DIR=$(dirname "$PROJECT_FILE")" >> "$GITHUB_ENV"
+          if [ -z "$PROJECT_FILE" ]; then
+            echo "Project settings file not found"
+            exit 1
           fi
 
-      
+          PROJECT_DIR=$(dirname "$PROJECT_FILE")
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+          echo "Project directory: $PROJECT_DIR"
+
+      - name: Add AndroidX dependency
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          project = Path(os.environ["GITHUB_WORKSPACE"]) / os.environ["PROJECT_DIR"]
+          gradle_file = project / "app/build.gradle.kts"
+
+          if not gradle_file.exists():
+              raise SystemExit(f"Gradle file not found: {gradle_file}")
+
+          content = gradle_file.read_text(encoding="utf-8")
+          dependency = 'implementation("androidx.core:core-ktx:1.15.0")'
+
+          if dependency not in content:
+              if "dependencies {" in content:
+                  content = content.replace(
+                      "dependencies {",
+                      "dependencies {\n    " + dependency,
+                      1
+                  )
+              else:
+                  content += "\n\ndependencies {\n    " + dependency + "\n}\n"
+
+              gradle_file.write_text(content, encoding="utf-8")
+              print("AndroidX Core dependency added")
+          else:
+              print("AndroidX Core dependency already exists")
+          PY
+
       - name: Fix speech recognition
         run: |
           python3 - <<'PY'
-          from pathlib import Path
           import os
           import re
+          from pathlib import Path
 
           root = Path(os.environ["GITHUB_WORKSPACE"]) / "extracted"
-          sources = list(root.rglob("*.kt"))
+          sources = list(root.rglob("*.kt")) + list(root.rglob("*.java"))
 
           if not sources:
-              raise SystemExit("No Kotlin source files found in extracted project")
+              raise SystemExit("No Kotlin or Java source files found")
 
           found = False
 
-          for p in sources:
-              s = p.read_text(encoding="utf-8")
+          for file in sources:
+              content = file.read_text(encoding="utf-8")
 
-              if "createOnDeviceSpeechRecognizer" not in s:
-                  continue
+              if "createOnDeviceSpeechRecognizer" in content:
+                  updated = re.sub(
+                      r"createOnDeviceSpeechRecognizer",
+                      "createSpeechRecognizer",
+                      content
+                  )
 
-              updated = re.sub(
-                  r"SpeechRecognizer\s*\.\s*createOnDeviceSpeechRecognizer\(([^()]*)\)",
-                  r"SpeechRecognizer.createSpeechRecognizer(\1)",
-                  s
-              )
+                  updated = re.sub(
+                      r"(EXTRA_PREFER_OFFLINE\s*,\s*)true",
+                      r"\1false",
+                      updated
+                  )
 
-              updated = re.sub(
-                  r"(putExtra\(\s*RecognizerIntent\.EXTRA_PREFER_OFFLINE\s*,\s*)true(\s*\))",
-                  r"\1false\2",
-                  updated
-              )
-
-              if "createOnDeviceSpeechRecognizer" in updated:
-                  raise SystemExit(f"Could not patch: {p}")
-
-              p.write_text(updated, encoding="utf-8")
-              print("Updated:", p)
-              found = True
+                  file.write_text(updated, encoding="utf-8")
+                  print("Speech recognition updated:", file)
+                  found = True
 
           if not found:
-              print("Kotlin files found:")
-              for p in sources:
-                  print(p)
-                  s = p.read_text(encoding="utf-8")
-                  for line in s.splitlines():
+              print("SpeechRecognizer references found:")
+              for file in sources:
+                  for line in file.read_text(encoding="utf-8").splitlines():
                       if "SpeechRecognizer" in line or "PREFER_OFFLINE" in line:
-                          print("  ", line.strip())
-              raise SystemExit("On-device recognizer call not found; source needs inspection")
+                          print(file, ":", line.strip())
 
-          manifest = (
-              Path(os.environ["GITHUB_WORKSPACE"])
-              / os.environ["PROJECT_DIR"]
-              / "app/src/main/AndroidManifest.xml"
-          )
+              raise SystemExit(
+                  "On-device recognizer call not found. "
+                  "The source needs inspection before applying the fix."
+              )
 
-          if not manifest.exists():
-              raise SystemExit(f"Manifest not found: {manifest}")
+          project = Path(os.environ["GITHUB_WORKSPACE"]) / os.environ["PROJECT_DIR"]
+          manifests = list((project / "app").rglob("AndroidManifest.xml"))
 
-          s = manifest.read_text(encoding="utf-8")
+          if not manifests:
+              raise SystemExit("AndroidManifest.xml not found")
 
-          if "android.permission.INTERNET" not in s:
-              s = s.replace(
+          manifest = manifests[0]
+          content = manifest.read_text(encoding="utf-8")
+
+          if "android.permission.INTERNET" not in content:
+              content = content.replace(
                   "<application",
-                  '    <uses-permission android:name="android.permission.INTERNET" />\n\n    <application',
+                  '<uses-permission android:name="android.permission.INTERNET" />\n\n    <application',
                   1
               )
-              manifest.write_text(s, encoding="utf-8")
+              manifest.write_text(content, encoding="utf-8")
               print("Internet permission added")
+          else:
+              print("Internet permission already exists")
           PY
+
+      - name: Build APK
+        run: |
+          cd "$PROJECT_DIR"
+          gradle --no-daemon assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: VoiceControl-APK
+          path: |
+            **/build/outputs/apk/debug/*.apk
+          if-no-files-found: error

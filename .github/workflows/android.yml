@@ -49,6 +49,12 @@ jobs:
             echo "PROJECT_DIR=$(dirname "$PROJECT_FILE")" >> "$GITHUB_ENV"
           fi
 
+      - name: Add AndroidX Core dependency
+        run: |
+          if ! grep -q 'androidx.core:core-ktx' "$PROJECT_DIR/app/build.gradle.kts"; then
+            printf '\ndependencies {\n    implementation("androidx.core:core-ktx:1.15.0")\n}\n' >> "$PROJECT_DIR/app/build.gradle.kts"
+          fi
+
       - name: Build APK
         run: |
           cd "$PROJECT_DIR"

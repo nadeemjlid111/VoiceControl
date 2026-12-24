@@ -25,7 +25,7 @@ jobs:
 
       - name: Install Android packages
         run: |
-          sdkmanager 'platform-tools platforms;android-35 build-tools;35.0.0'
+          sdkmanager --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -36,7 +36,7 @@ jobs:
         run: |
           unzip -q VoiceControl-Rebuilt.zip -d extracted
 
-          PROJECT_FILE=$(find extracted -name settings.gradle.kts -o -name settings.gradle | head -n 1)
+          PROJECT_FILE=$(find extracted \( -name settings.gradle.kts -o -name settings.gradle \) -type f | head -n 1)
 
           if [ -z "$PROJECT_FILE" ]; then
             echo "Project settings file not found"
@@ -45,7 +45,6 @@ jobs:
 
           PROJECT_DIR=$(dirname "$PROJECT_FILE")
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-
           echo "Project directory: $PROJECT_DIR"
 
       - name: Add AndroidX dependency
@@ -64,15 +63,14 @@ jobs:
           dependency = 'implementation("androidx.core:core-ktx:1.15.0")'
 
           if dependency not in content:
-              if "dependencies {" in content:
-                  content = content.replace(
-                      "dependencies {",
-                      "dependencies {\n    " + dependency,
-                      1
-                  )
-              else:
-                  content += "\n\ndependencies {\n    " + dependency + "\n}\n"
+              if "dependencies {" not in content:
+                  raise SystemExit("dependencies block not found in app/build.gradle.kts")
 
+              content = content.replace(
+                  "dependencies {",
+                  "dependencies {\n    " + dependency,
+                  1
+              )
               gradle_file.write_text(content, encoding="utf-8")
               print("AndroidX Core dependency added")
           else:
@@ -87,10 +85,10 @@ jobs:
           from pathlib import Path
 
           root = Path(os.environ["GITHUB_WORKSPACE"]) / "extracted"
-          sources = list(root.rglob("*.kt")) + list(root.rglob("*.java"))
+          sources = list(root.rglob("*.kt"))
 
           if not sources:
-              raise SystemExit("No Kotlin or Java source files found")
+              raise SystemExit("No Kotlin source files found")
 
           found = False
 
@@ -98,10 +96,9 @@ jobs:
               content = file.read_text(encoding="utf-8")
 
               if "createOnDeviceSpeechRecognizer" in content:
-                  updated = re.sub(
-                      r"createOnDeviceSpeechRecognizer",
-                      "createSpeechRecognizer",
-                      content
+                  updated = content.replace(
+                      "createOnDeviceSpeechRecognizer",
+                      "createSpeechRecognizer"
                   )
 
                   updated = re.sub(
@@ -115,16 +112,13 @@ jobs:
                   found = True
 
           if not found:
-              print("SpeechRecognizer references found:")
+              print("SpeechRecognizer references:")
               for file in sources:
                   for line in file.read_text(encoding="utf-8").splitlines():
                       if "SpeechRecognizer" in line or "PREFER_OFFLINE" in line:
                           print(file, ":", line.strip())
 
-              raise SystemExit(
-                  "On-device recognizer call not found. "
-                  "The source needs inspection before applying the fix."
-              )
+              raise SystemExit("On-device recognizer call not found")
 
           project = Path(os.environ["GITHUB_WORKSPACE"]) / os.environ["PROJECT_DIR"]
           manifests = list((project / "app").rglob("AndroidManifest.xml"))
@@ -138,7 +132,7 @@ jobs:
           if "android.permission.INTERNET" not in content:
               content = content.replace(
                   "<application",
-                  '<uses-permission android:name="android.permission.INTERNET" />\n\n    <application',
+                  '    <uses-permission android:name="android.permission.INTERNET" />\n\n    <application',
                   1
               )
               manifest.write_text(content, encoding="utf-8")
@@ -156,6 +150,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: VoiceControl-APK
-          path: |
-            **/build/outputs/apk/debug/*.apk
+          path: "**/build/outputs/apk/debug/*.apk"
           if-no-files-found: error

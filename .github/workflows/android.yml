@@ -49,6 +49,7 @@ jobs:
             echo "PROJECT_DIR=$(dirname "$PROJECT_FILE")" >> "$GITHUB_ENV"
           fi
 
+      
       - name: Fix speech recognition
         run: |
           python3 - <<'PY'
@@ -57,16 +58,21 @@ jobs:
           import re
 
           root = Path(os.environ["GITHUB_WORKSPACE"]) / "extracted"
-          files = list(root.rglob("VoiceListeningService.kt"))
+          sources = list(root.rglob("*.kt"))
 
-          if not files:
-              raise SystemExit("VoiceListeningService.kt not found")
+          if not sources:
+              raise SystemExit("No Kotlin source files found in extracted project")
 
-          for p in files:
+          found = False
+
+          for p in sources:
               s = p.read_text(encoding="utf-8")
 
+              if "createOnDeviceSpeechRecognizer" not in s:
+                  continue
+
               updated = re.sub(
-                  r"SpeechRecognizer\.createOnDeviceSpeechRecognizer\(([^()]*)\)",
+                  r"SpeechRecognizer\s*\.\s*createOnDeviceSpeechRecognizer\(([^()]*)\)",
                   r"SpeechRecognizer.createSpeechRecognizer(\1)",
                   s
               )
@@ -78,15 +84,30 @@ jobs:
               )
 
               if "createOnDeviceSpeechRecognizer" in updated:
-                  raise SystemExit("Could not replace on-device recognizer")
+                  raise SystemExit(f"Could not patch: {p}")
 
               p.write_text(updated, encoding="utf-8")
-              print("Speech service checked:", p)
+              print("Updated:", p)
+              found = True
 
-          manifest = Path(os.environ["GITHUB_WORKSPACE"]) / os.environ["PROJECT_DIR"] / "app/src/main/AndroidManifest.xml"
+          if not found:
+              print("Kotlin files found:")
+              for p in sources:
+                  print(p)
+                  s = p.read_text(encoding="utf-8")
+                  for line in s.splitlines():
+                      if "SpeechRecognizer" in line or "PREFER_OFFLINE" in line:
+                          print("  ", line.strip())
+              raise SystemExit("On-device recognizer call not found; source needs inspection")
+
+          manifest = (
+              Path(os.environ["GITHUB_WORKSPACE"])
+              / os.environ["PROJECT_DIR"]
+              / "app/src/main/AndroidManifest.xml"
+          )
 
           if not manifest.exists():
-              raise SystemExit("Main AndroidManifest.xml not found")
+              raise SystemExit(f"Manifest not found: {manifest}")
 
           s = manifest.read_text(encoding="utf-8")
 
@@ -99,21 +120,3 @@ jobs:
               manifest.write_text(s, encoding="utf-8")
               print("Internet permission added")
           PY
-
-      - name: Add AndroidX Core dependency
-        run: |
-          if ! grep -q 'androidx.core:core-ktx' "$PROJECT_DIR/app/build.gradle.kts"; then
-            printf '\ndependencies {\n    implementation("androidx.core:core-ktx:1.15.0")\n}\n' >> "$PROJECT_DIR/app/build.gradle.kts"
-          fi
-
-      - name: Build APK
-        run: |
-          cd "$PROJECT_DIR"
-          gradle --no-daemon assembleDebug
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: VoiceControl-APK
-          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error

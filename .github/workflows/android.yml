@@ -49,6 +49,57 @@ jobs:
             echo "PROJECT_DIR=$(dirname "$PROJECT_FILE")" >> "$GITHUB_ENV"
           fi
 
+      - name: Fix speech recognition
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          import re
+
+          root = Path(os.environ["GITHUB_WORKSPACE"]) / "extracted"
+          files = list(root.rglob("VoiceListeningService.kt"))
+
+          if not files:
+              raise SystemExit("VoiceListeningService.kt not found")
+
+          for p in files:
+              s = p.read_text(encoding="utf-8")
+
+              updated = re.sub(
+                  r"SpeechRecognizer\.createOnDeviceSpeechRecognizer\(([^()]*)\)",
+                  r"SpeechRecognizer.createSpeechRecognizer(\1)",
+                  s
+              )
+
+              updated = re.sub(
+                  r"(putExtra\(\s*RecognizerIntent\.EXTRA_PREFER_OFFLINE\s*,\s*)true(\s*\))",
+                  r"\1false\2",
+                  updated
+              )
+
+              if "createOnDeviceSpeechRecognizer" in updated:
+                  raise SystemExit("Could not replace on-device recognizer")
+
+              p.write_text(updated, encoding="utf-8")
+              print("Speech service checked:", p)
+
+          manifest = Path(os.environ["GITHUB_WORKSPACE"]) / os.environ["PROJECT_DIR"] / "app/src/main/AndroidManifest.xml"
+
+          if not manifest.exists():
+              raise SystemExit("Main AndroidManifest.xml not found")
+
+          s = manifest.read_text(encoding="utf-8")
+
+          if "android.permission.INTERNET" not in s:
+              s = s.replace(
+                  "<application",
+                  '    <uses-permission android:name="android.permission.INTERNET" />\n\n    <application',
+                  1
+              )
+              manifest.write_text(s, encoding="utf-8")
+              print("Internet permission added")
+          PY
+
       - name: Add AndroidX Core dependency
         run: |
           if ! grep -q 'androidx.core:core-ktx' "$PROJECT_DIR/app/build.gradle.kts"; then

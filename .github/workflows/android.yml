@@ -60,21 +60,21 @@ jobs:
               raise SystemExit(f"Gradle file not found: {gradle_file}")
 
           content = gradle_file.read_text(encoding="utf-8")
-          dependency = 'implementation("androidx.core:core-ktx:1.15.0")'
+          dependency = '    implementation("androidx.core:core-ktx:1.15.0")'
 
-          if dependency not in content:
-              if "dependencies {" not in content:
-                  raise SystemExit("dependencies block not found in app/build.gradle.kts")
+          if "androidx.core:core-ktx" not in content:
+              if "dependencies {" in content:
+                  content = content.replace(
+                      "dependencies {",
+                      "dependencies {\n" + dependency,
+                      1
+                  )
+              else:
+                  content += "\n\ndependencies {\n" + dependency + "\n}\n"
 
-              content = content.replace(
-                  "dependencies {",
-                  "dependencies {\n    " + dependency,
-                  1
-              )
               gradle_file.write_text(content, encoding="utf-8")
-              print("AndroidX Core dependency added")
-          else:
-              print("AndroidX Core dependency already exists")
+
+          print("AndroidX Core dependency configured")
           PY
 
       - name: Fix speech recognition
@@ -96,37 +96,35 @@ jobs:
               content = file.read_text(encoding="utf-8")
 
               if "createOnDeviceSpeechRecognizer" in content:
-                  updated = content.replace(
+                  content = content.replace(
                       "createOnDeviceSpeechRecognizer",
                       "createSpeechRecognizer"
                   )
 
-                  updated = re.sub(
+                  content = re.sub(
                       r"(EXTRA_PREFER_OFFLINE\s*,\s*)true",
                       r"\1false",
-                      updated
+                      content
                   )
 
-                  file.write_text(updated, encoding="utf-8")
-                  print("Speech recognition updated:", file)
+                  file.write_text(content, encoding="utf-8")
+                  print("Updated speech recognition:", file)
                   found = True
 
           if not found:
-              print("SpeechRecognizer references:")
+              print("No forced on-device recognizer call found.")
+              print("Speech recognition references:")
               for file in sources:
                   for line in file.read_text(encoding="utf-8").splitlines():
                       if "SpeechRecognizer" in line or "PREFER_OFFLINE" in line:
                           print(file, ":", line.strip())
 
-              raise SystemExit("On-device recognizer call not found")
-
           project = Path(os.environ["GITHUB_WORKSPACE"]) / os.environ["PROJECT_DIR"]
-          manifests = list((project / "app").rglob("AndroidManifest.xml"))
+          manifest = project / "app/src/main/AndroidManifest.xml"
 
-          if not manifests:
-              raise SystemExit("AndroidManifest.xml not found")
+          if not manifest.exists():
+              raise SystemExit(f"Manifest not found: {manifest}")
 
-          manifest = manifests[0]
           content = manifest.read_text(encoding="utf-8")
 
           if "android.permission.INTERNET" not in content:
